@@ -62,3 +62,30 @@ yarn dev
 ## 图片预览与聊天室
 - **图片缩略图/预览**：对 `image/*` 类型文件，文件列表会显示缩略图，点击可直接预览；下载按钮仍可用于保存文件。
 - **昵称与聊天室**：可在页面顶部设置昵称；发送文本会携带昵称并在列表中展示，配合实时更新可作为轻量聊天室使用。
+
+## 开机自启动（Windows）
+推荐使用“任务计划程序（Task Scheduler）”实现开机/登录后自动启动服务端。
+
+### 方式 1：登录后自动启动（推荐，最省心）
+适用于：你正常开机后会登录 Windows 用户。
+
+1) 确保已构建：
+- `cd WebPage; yarn build`
+- `cd Server; npm run build`
+
+2) 以 PowerShell 运行安装脚本（会为当前用户创建一个“登录触发”的计划任务）：
+```powershell
+cd Server
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-startup-task.ps1
+```
+
+3) 卸载（移除计划任务）：
+```powershell
+cd Server
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall-startup-task.ps1
+```
+
+### 方式 2：系统启动即运行（无需登录）
+适用于：你希望机器开机后即使不登录也运行服务。
+
+实现方式通常是把 Node 进程注册为 Windows Service（例如使用 NSSM / WinSW）。这会涉及服务账户与 Node 路径（SYSTEM 环境变量）等配置；如果你需要这一种，我可以按你的机器环境给出一套可复制的命令与配置。
