@@ -10,7 +10,14 @@ import { ApiError } from './errors.js';
 import { loadConfig } from './config.js';
 import { RealtimeHub } from './realtime.js';
 import { Storage } from './storage.js';
-import { formatContentDispositionFilename, makeId, nowIso, sanitizeFileName } from './utils.js';
+import {
+  formatContentDisposition,
+  formatContentDispositionFilename,
+  guessMimeTypeFromFileName,
+  makeId,
+  nowIso,
+  sanitizeFileName,
+} from './utils.js';
 import type { ApiErrorBody, FileItem, TextItem } from './types.js';
 
 const projectRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -37,7 +44,11 @@ app.get('/api/events', (req, res) => {
 });
 
 app.get('/api/files', (_req, res) => {
-  res.json({ files: storage.listFiles() satisfies FileItem[] });
+  const files = storage.listFiles().map((f) => ({
+    ...f,
+    mimeType: f.mimeType ?? guessMimeTypeFromFileName(f.safeName),
+  })) satisfies FileItem[];
+  res.json({ files });
 });
 
 app.get('/api/texts', (_req, res) => {
@@ -90,6 +101,7 @@ app.post('/api/files', async (req, res, next) => {
       id: path.basename(file.filename),
       originalName: file.originalname,
       safeName,
+      mimeType: file.mimetype,
       size: file.size,
       createdAt: nowIso(),
     };
@@ -110,12 +122,13 @@ app.get('/api/files/:id/download', async (req, res, next) => {
 
     const item = storage.findFile(id);
     if (!item) throw new ApiError('NOT_FOUND', 404, '文件不存在');
+    const mimeType = item.mimeType ?? guessMimeTypeFromFileName(item.safeName);
 
     const filePath = path.join(config.uploadDir, id);
     const stat = await fsp.stat(filePath).catch(() => null);
     if (!stat || !stat.isFile()) throw new ApiError('NOT_FOUND', 404, '文件不存在或已被删除');
 
-    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Type', mimeType ?? 'application/octet-stream');
     res.setHeader('Content-Length', String(stat.size));
     res.setHeader('Content-Disposition', formatContentDispositionFilename(item.safeName));
 
@@ -127,18 +140,51 @@ app.get('/api/files/:id/download', async (req, res, next) => {
   }
 });
 
+app.get('/api/files/:id/raw', async (req, res, next) => {
+  try {
+    const id = req.params.id;
+    if (!id) throw new ApiError('BAD_REQUEST', 400, '缺少文件 ID');
+    if (!/^[a-f0-9-]{16,64}$/i.test(id)) throw new ApiError('NOT_FOUND', 404, '文件不存在');
+
+    const item = storage.findFile(id);
+    if (!item) throw new ApiError('NOT_FOUND', 404, '文件不存在');
+    const mimeType = item.mimeType ?? guessMimeTypeFromFileName(item.safeName);
+
+    const filePath = path.join(config.uploadDir, id);
+    const stat = await fsp.stat(filePath).catch(() => null);
+    if (!stat || !stat.isFile()) throw new ApiError('NOT_FOUND', 404, '文件不存在或已被删除');
+
+    res.setHeader('Content-Type', mimeType ?? 'application/octet-stream');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Content-Disposition', formatContentDisposition('inline', item.safeName));
+
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', (err) => next(err));
+    stream.pipe(res);
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.post('/api/texts', async (req, res, next) => {
   try {
-    const body = req.body as { content?: unknown } | undefined;
+    const body = req.body as { content?: unknown; nickname?: unknown } | undefined;
     const content = typeof body?.content === 'string' ? body.content.trim() : '';
     if (!content) throw new ApiError('BAD_REQUEST', 400, '文本内容不能为空');
     if (content.length > config.maxTextChars) {
       throw new ApiError('BAD_REQUEST', 400, `文本过长（最大 ${config.maxTextChars} 字符）`);
     }
 
+    const nicknameRaw = typeof body?.nickname === 'string' ? body.nickname : '';
+    const nickname = nicknameRaw.trim();
+    if (nickname.length > config.maxNicknameChars) {
+      throw new ApiError('BAD_REQUEST', 400, `昵称过长（最大 ${config.maxNicknameChars} 字符）`);
+    }
+
     const item: TextItem = {
       id: makeId(),
       content,
+      nickname: nickname ? nickname : undefined,
       createdAt: nowIso(),
     };
 

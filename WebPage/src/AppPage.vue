@@ -9,12 +9,14 @@ import {
   NFlex,
   NGrid,
   NGridItem,
+  NImage,
   NInput,
   NLayout,
   NLayoutContent,
   NLayoutHeader,
   NList,
   NListItem,
+  NModal,
   NSpin,
   NText,
   NUpload,
@@ -38,6 +40,12 @@ const textList = ref<TextItem[]>([])
 const textInput = ref('')
 const publishing = ref(false)
 const hasContent = computed(() => textInput.value.trim().length > 0)
+
+const NICKNAME_KEY = 'wifi_file_nickname'
+const nicknameMax = 24
+const nickname = ref<string>('')
+const showNicknameModal = ref(false)
+const nicknameDraft = ref('')
 
 const realtimeDetail = ref<string>('未连接')
 
@@ -67,6 +75,57 @@ function formatTime(iso: string): string {
 
 function downloadUrl(id: string): string {
   return `/api/files/${encodeURIComponent(id)}/download`
+}
+
+function rawUrl(id: string): string {
+  return `/api/files/${encodeURIComponent(id)}/raw`
+}
+
+function isImage(mimeType?: string): boolean {
+  return typeof mimeType === 'string' && mimeType.toLowerCase().startsWith('image/')
+}
+
+function displayNickname(value?: string): string {
+  const v = (value ?? '').trim()
+  return v ? v : '匿名'
+}
+
+function loadNickname(): void {
+  try {
+    const raw = localStorage.getItem(NICKNAME_KEY) ?? ''
+    nickname.value = raw.trim().slice(0, nicknameMax)
+  } catch {
+    nickname.value = ''
+  }
+}
+
+function openNickname(): void {
+  nicknameDraft.value = nickname.value
+  showNicknameModal.value = true
+}
+
+function saveNickname(): void {
+  const v = nicknameDraft.value.trim().slice(0, nicknameMax)
+  nickname.value = v
+  try {
+    localStorage.setItem(NICKNAME_KEY, v)
+  } catch {
+    // ignore
+  }
+  showNicknameModal.value = false
+  message.success(v ? `昵称已设置为：${v}` : '已清空昵称（将以匿名发送）')
+}
+
+function onTextKeydown(e: KeyboardEvent): void {
+  if (e.key !== 'Enter') return
+  if (!e.ctrlKey) return
+  if (e.shiftKey || e.altKey || e.metaKey) return
+  if ((e as unknown as { isComposing?: boolean }).isComposing) return
+
+  e.preventDefault()
+  if (publishing.value) return
+  if (!hasContent.value) return
+  void publishText()
 }
 
 async function refreshAll(): Promise<void> {
@@ -210,7 +269,7 @@ async function publishText(): Promise<void> {
     await apiFetch<{ text: TextItem }>('/api/texts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, nickname: nickname.value || undefined }),
     })
     textInput.value = ''
     message.success('发送成功')
@@ -249,6 +308,7 @@ async function copyText(content: string): Promise<void> {
 }
 
 onMounted(() => {
+  loadNickname()
   void refreshAll()
   startRealtime()
 })
@@ -272,6 +332,10 @@ onBeforeUnmount(() => {
           <div class="subtitle">局域网内文件/文本互传（只需浏览器）</div>
           <div class="subtitle">
             实时更新：<span class="rt">{{ realtimeDetail }}</span>
+          </div>
+          <div class="subtitle">
+            昵称：<span class="rt">{{ nickname ? nickname : '匿名' }}</span>
+            <NButton text size="tiny" style="margin-left: 8px" @click="openNickname">设置</NButton>
           </div>
         </div>
         <NButton :loading="isBusy" @click="refreshAll">刷新</NButton>
@@ -299,18 +363,27 @@ onBeforeUnmount(() => {
               <NDivider />
 
               <NText depth="2">文件列表</NText>
-              <NList v-if="fileList.length > 0" style="margin-top: 8px">
-                <NListItem v-for="f in fileList" :key="f.id">
-                  <template #prefix>
-                    <div class="dot" />
-                  </template>
-                  <template #suffix>
-                    <NButton tag="a" :href="downloadUrl(f.id)" secondary>下载</NButton>
-                  </template>
-                  <div class="itemTitle">{{ f.safeName }}</div>
-                  <div class="itemMeta">{{ formatBytes(f.size) }} · {{ formatTime(f.createdAt) }}</div>
-                </NListItem>
-              </NList>
+              <div v-if="fileList.length > 0" class="listWrap listWrapFiles">
+                <NList style="margin-top: 8px">
+                  <NListItem v-for="f in fileList" :key="f.id">
+                    <template #prefix>
+                      <div v-if="isImage(f.mimeType)" class="thumb">
+                        <NImage :src="rawUrl(f.id)" :width="48" :height="48" object-fit="cover" />
+                      </div>
+                      <div v-else class="dot" />
+                    </template>
+                    <template #suffix>
+                      <NButton tag="a" :href="downloadUrl(f.id)" secondary>下载</NButton>
+                    </template>
+                    <div class="itemTitle">{{ f.safeName }}</div>
+                    <div class="itemMeta">
+                      {{ formatBytes(f.size) }} · {{ formatTime(f.createdAt) }}
+                      <span v-if="f.mimeType" class="metaSep">·</span>
+                      <span v-if="f.mimeType" class="metaMime">{{ f.mimeType }}</span>
+                    </div>
+                  </NListItem>
+                </NList>
+              </div>
               <div v-else class="empty">暂无文件</div>
             </NCard>
           </NGridItem>
@@ -321,8 +394,10 @@ onBeforeUnmount(() => {
                 v-model:value="textInput"
                 type="textarea"
                 :autosize="{ minRows: 4, maxRows: 10 }"
-                placeholder="粘贴/输入文本（例如口令、链接、代码片段）"
+                placeholder="输入消息（可当聊天室用）"
+                @keydown="onTextKeydown"
               />
+              <div class="hintLine">快捷键：<code>Ctrl</code> + <code>Enter</code> 发送，<code>Enter</code> 换行</div>
               <NFlex justify="end" style="margin-top: 10px">
                 <NButton type="primary" :disabled="!hasContent" :loading="publishing" @click="publishText">
                   发送
@@ -332,15 +407,20 @@ onBeforeUnmount(() => {
               <NDivider />
 
               <NText depth="2">文本列表</NText>
-              <NList v-if="textList.length > 0" style="margin-top: 8px">
-                <NListItem v-for="t in textList" :key="t.id">
-                  <template #suffix>
-                    <NButton secondary @click="copyText(t.content)">复制</NButton>
-                  </template>
-                  <div class="itemMeta" style="margin-bottom: 6px">{{ formatTime(t.createdAt) }}</div>
-                  <NCode :code="t.content" language="text" word-wrap />
-                </NListItem>
-              </NList>
+              <div v-if="textList.length > 0" class="listWrap listWrapTexts">
+                <NList style="margin-top: 8px">
+                  <NListItem v-for="t in textList" :key="t.id">
+                    <template #suffix>
+                      <NButton secondary @click="copyText(t.content)">复制</NButton>
+                    </template>
+                    <div class="chatHeader">
+                      <span class="chatNick">{{ displayNickname(t.nickname) }}</span>
+                      <span class="chatTime">{{ formatTime(t.createdAt) }}</span>
+                    </div>
+                    <NCode :code="t.content" language="text" word-wrap />
+                  </NListItem>
+                </NList>
+              </div>
               <div v-else class="empty">暂无文本</div>
             </NCard>
           </NGridItem>
@@ -350,6 +430,22 @@ onBeforeUnmount(() => {
           提示：局域网设备访问 <code>http://&lt;本机IP&gt;:3000/</code>（需要放行防火墙端口）。
         </div>
       </NSpin>
+
+      <NModal v-model:show="showNicknameModal" preset="card" title="设置昵称" style="width: min(420px, 92vw)">
+        <NFlex vertical>
+          <NText depth="3">昵称会保存在本地浏览器中，并随消息一起发送。</NText>
+          <NInput
+            v-model:value="nicknameDraft"
+            :maxlength="nicknameMax"
+            show-count
+            placeholder="例如：小明（留空则匿名）"
+          />
+          <NFlex justify="end">
+            <NButton @click="showNicknameModal = false">取消</NButton>
+            <NButton type="primary" @click="saveNickname">保存</NButton>
+          </NFlex>
+        </NFlex>
+      </NModal>
     </NLayoutContent>
   </NLayout>
 </template>
@@ -379,6 +475,25 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
+.listWrap {
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.listWrapFiles {
+  max-height: clamp(180px, 35vh, 320px);
+}
+
+.listWrapTexts {
+  max-height: clamp(220px, 45vh, 420px);
+}
+
+.hintLine {
+  margin-top: 6px;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
 .empty {
   margin-top: 10px;
   opacity: 0.7;
@@ -403,9 +518,42 @@ onBeforeUnmount(() => {
   background: rgba(100, 108, 255, 0.9);
 }
 
+.thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
 .footnote {
   margin-top: 12px;
   font-size: 12px;
   opacity: 0.75;
+}
+
+.chatHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.chatNick {
+  font-weight: 600;
+}
+
+.chatTime {
+  opacity: 0.7;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.metaSep {
+  opacity: 0.5;
+  margin: 0 6px;
+}
+
+.metaMime {
+  opacity: 0.7;
 }
 </style>

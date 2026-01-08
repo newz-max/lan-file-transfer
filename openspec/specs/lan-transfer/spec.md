@@ -30,13 +30,19 @@ TBD - created by archiving change add-lan-file-text-transfer. Update Purpose aft
 - **AND** 下载的文件名与展示文件名一致（在浏览器允许的范围内）
 
 ### Requirement: 文本发布与获取
-用户 MUST 能发布文本内容；服务端 MUST 返回发布结果并允许其它用户获取文本列表用于复制。
+用户 MUST 能发布文本内容（可选携带昵称）；服务端 MUST 返回发布结果并允许其它用户获取文本列表用于复制/阅读。
 
 #### Scenario: 发布文本后可被其它设备看到
 - **GIVEN** 用户在页面中输入一段文本内容
-- **WHEN** 用户点击发布
+- **WHEN** 用户点击发送
 - **THEN** 服务端返回成功结果并生成文本条目 ID
 - **AND** 其它设备请求文本列表时能看到该条目
+
+#### Scenario: 发送文本携带昵称并在列表展示
+- **GIVEN** 用户已设置一个昵称
+- **WHEN** 用户发送一条文本消息
+- **THEN** 服务端保存该消息的昵称字段
+- **AND** 其它设备在文本列表中能看到该昵称与消息内容
 
 ### Requirement: 基础安全与限制
 服务端 MUST 防止路径穿越与非法覆盖；服务端 MUST 对上传体积做限制，并在超限时返回结构化错误。
@@ -62,4 +68,13 @@ TBD - created by archiving change add-lan-file-text-transfer. Update Purpose aft
 - **WHEN** A 设备成功发布一条新文本
 - **THEN** B 设备在短时间内自动刷新文本列表
 - **AND** 文本列表中出现该新文本条目
+
+### Requirement: 图片缩略图与预览
+当文件为图片类型时，客户端 MUST 在文件列表中展示缩略图，并支持点击预览而无需先下载到本地。
+
+#### Scenario: 图片文件在列表显示缩略图并可预览
+- **GIVEN** 已存在一个图片文件（例如 PNG/JPG）成功上传并出现在文件列表
+- **WHEN** 客户端渲染文件列表
+- **THEN** 该条目显示图片缩略图
+- **AND** 用户点击缩略图后可预览图片内容
 

@@ -6,6 +6,7 @@ export type AppConfig = {
   uploadDir: string;
   maxUploadBytes: number;
   maxTextChars: number;
+  maxNicknameChars: number;
   webDistDir: string;
 };
 
@@ -20,6 +21,7 @@ export function loadConfig(projectRootDir: string): AppConfig {
   const port = intFromEnv('PORT', 3000);
   const maxUploadBytes = intFromEnv('MAX_UPLOAD_BYTES', 200 * 1024 * 1024);
   const maxTextChars = intFromEnv('MAX_TEXT_CHARS', 10_000);
+  const maxNicknameChars = intFromEnv('MAX_NICKNAME_CHARS', 24);
 
   const dataDir = process.env.DATA_DIR
     ? path.resolve(process.env.DATA_DIR)
@@ -37,6 +39,7 @@ export function loadConfig(projectRootDir: string): AppConfig {
     uploadDir,
     maxUploadBytes,
     maxTextChars,
+    maxNicknameChars,
     webDistDir,
   };
 }
