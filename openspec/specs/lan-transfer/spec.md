@@ -46,3 +46,20 @@ TBD - created by archiving change add-lan-file-text-transfer. Update Purpose aft
 - **WHEN** 用户上传一个超过限制的文件
 - **THEN** 服务端拒绝请求并返回 JSON 错误结构，包含错误码与可读消息
 
+### Requirement: 实时更新（文件/文本列表）
+客户端 MUST 在无需手动刷新页面的情况下，及时看到文件列表与文本列表的最新变更。
+
+#### Scenario: 新文件上传后其它客户端自动看到
+- **GIVEN** B 设备已打开页面并保持在线
+- **AND** B 设备已建立实时订阅（例如 SSE 连接）
+- **WHEN** A 设备成功上传一个新文件
+- **THEN** B 设备在短时间内自动刷新文件列表
+- **AND** 文件列表中出现该新文件条目
+
+#### Scenario: 新文本发布后其它客户端自动看到
+- **GIVEN** B 设备已打开页面并保持在线
+- **AND** B 设备已建立实时订阅（例如 SSE 连接）
+- **WHEN** A 设备成功发布一条新文本
+- **THEN** B 设备在短时间内自动刷新文本列表
+- **AND** 文本列表中出现该新文本条目
+
