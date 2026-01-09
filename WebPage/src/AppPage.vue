@@ -39,6 +39,7 @@ type ClearResponse = {
 const message = useMessage()
 
 const isBusy = ref(false)
+const isUploading = ref(false)
 const errorMessage = ref<string | null>(null)
 
 const fileList = ref<FileItem[]>([])
@@ -64,6 +65,9 @@ let pollTimer: number | null = null
 let refreshTimer: number | null = null
 let reconnectTimer: number | null = null
 let consecutiveSseErrors = 0
+
+const isDraggingFiles = ref(false)
+let dragDepth = 0
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes)) return '-'
@@ -163,6 +167,141 @@ function scheduleRefresh(delayMs = 400): void {
   }, delayMs)
 }
 
+function dataTransferHasFiles(dt: DataTransfer | null | undefined): boolean {
+  if (!dt) return false
+
+  try {
+    if (Array.from(dt.types ?? []).includes('Files')) return true
+  } catch {
+    // ignore
+  }
+
+  const items = dt.items
+  if (items && items.length > 0) return Array.from(items).some((it) => it.kind === 'file')
+  return false
+}
+
+function onGlobalDragEnter(e: DragEvent): void {
+  if (!dataTransferHasFiles(e.dataTransfer)) return
+  e.preventDefault()
+  dragDepth += 1
+  isDraggingFiles.value = true
+}
+
+function onGlobalDragOver(e: DragEvent): void {
+  if (!dataTransferHasFiles(e.dataTransfer)) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+  isDraggingFiles.value = true
+}
+
+function onGlobalDragLeave(e: DragEvent): void {
+  if (!isDraggingFiles.value) return
+  e.preventDefault()
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) isDraggingFiles.value = false
+}
+
+async function uploadFileViaXhr(file: File, onProgress?: (percent: number) => void): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/api/files')
+
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable) return
+      onProgress?.(Math.round((event.loaded / event.total) * 100))
+    }
+
+    xhr.onerror = () => {
+      reject(new Error('上传失败（网络错误）'))
+    }
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve()
+        return
+      }
+
+      let msg = `上传失败（HTTP ${xhr.status}）`
+      try {
+        const body = JSON.parse(xhr.responseText) as { error?: { message?: string } }
+        if (body?.error?.message) msg = body.error.message
+      } catch {
+        // ignore
+      }
+      reject(new Error(msg))
+    }
+
+    const form = new FormData()
+    form.append('file', file)
+    form.append('nickname', nickname.value || '')
+    xhr.send(form)
+  })
+}
+
+async function uploadDroppedFiles(files: File[]): Promise<void> {
+  if (isUploading.value) {
+    message.warning('正在上传中，请稍候…')
+    return
+  }
+
+  const validFiles = files.filter((f) => f instanceof File)
+  if (validFiles.length === 0) return
+
+  errorMessage.value = null
+  isUploading.value = true
+
+  let succeeded = 0
+  let failed = 0
+
+  try {
+    if (validFiles.length === 1) {
+      const first = validFiles[0]
+      if (!first) return
+      await uploadFileViaXhr(first)
+      succeeded = 1
+      message.success('上传成功')
+    } else {
+      message.info(`开始上传 ${validFiles.length} 个文件…`)
+      for (const f of validFiles) {
+        try {
+          await uploadFileViaXhr(f)
+          succeeded += 1
+        } catch (e) {
+          failed += 1
+          const msg = e instanceof Error ? e.message : String(e)
+          message.error(`${f.name}：${msg}`)
+        }
+      }
+
+      if (failed === 0) {
+        message.success(`上传完成：成功 ${succeeded}`)
+      } else {
+        message.warning(`上传完成：成功 ${succeeded}，失败 ${failed}`)
+        errorMessage.value = `有 ${failed} 个文件上传失败（详见提示）`
+      }
+    }
+
+    if (succeeded > 0) {
+      await refreshAll()
+    }
+  } finally {
+    isUploading.value = false
+  }
+}
+
+function onGlobalDrop(e: DragEvent): void {
+  if (!dataTransferHasFiles(e.dataTransfer)) return
+  e.preventDefault()
+
+  const files = Array.from(e.dataTransfer?.files ?? [])
+
+  dragDepth = 0
+  isDraggingFiles.value = false
+
+  void uploadDroppedFiles(files)
+}
+
 function startPolling(intervalMs = 8000): void {
   stopPolling()
   realtimeDetail.value = `轮询（${Math.round(intervalMs / 1000)}s）`
@@ -231,44 +370,26 @@ function startRealtime(): void {
 }
 
 function uploadRequest(options: UploadCustomRequestOptions): void {
-  const xhr = new XMLHttpRequest()
-  xhr.open('POST', '/api/files')
+  errorMessage.value = null
+  isUploading.value = true
 
-  xhr.upload.onprogress = (event) => {
-    if (!event.lengthComputable) return
-    options.onProgress?.({ percent: Math.round((event.loaded / event.total) * 100) })
-  }
-
-  xhr.onerror = () => {
-    options.onError?.()
-    errorMessage.value = '上传失败（网络错误）'
-    message.error(errorMessage.value)
-  }
-
-  xhr.onload = async () => {
-    if (xhr.status >= 200 && xhr.status < 300) {
+  uploadFileViaXhr(options.file.file as File, (percent) => {
+    options.onProgress?.({ percent })
+  })
+    .then(async () => {
       options.onFinish?.()
       message.success('上传成功')
       await refreshAll()
-      return
-    }
-
-    let msg = `上传失败（HTTP ${xhr.status}）`
-    try {
-      const body = JSON.parse(xhr.responseText) as { error?: { message?: string } }
-      if (body?.error?.message) msg = body.error.message
-    } catch {
-      // ignore
-    }
-    options.onError?.()
-    errorMessage.value = msg
-    message.error(msg)
-  }
-
-  const form = new FormData()
-  form.append('file', options.file.file as File)
-  form.append('nickname', nickname.value || '')
-  xhr.send(form)
+    })
+    .catch((e) => {
+      const msg = e instanceof Error ? e.message : String(e)
+      options.onError?.()
+      errorMessage.value = msg
+      message.error(msg)
+    })
+    .finally(() => {
+      isUploading.value = false
+    })
 }
 
 async function publishText(): Promise<void> {
@@ -352,6 +473,11 @@ onMounted(() => {
   loadNickname()
   void refreshAll()
   startRealtime()
+
+  window.addEventListener('dragenter', onGlobalDragEnter, true)
+  window.addEventListener('dragover', onGlobalDragOver, true)
+  window.addEventListener('dragleave', onGlobalDragLeave, true)
+  window.addEventListener('drop', onGlobalDrop, true)
 })
 
 onBeforeUnmount(() => {
@@ -361,11 +487,23 @@ onBeforeUnmount(() => {
   if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
   refreshTimer = null
   reconnectTimer = null
+
+  window.removeEventListener('dragenter', onGlobalDragEnter, true)
+  window.removeEventListener('dragover', onGlobalDragOver, true)
+  window.removeEventListener('dragleave', onGlobalDragLeave, true)
+  window.removeEventListener('drop', onGlobalDrop, true)
 })
 </script>
 
 <template>
   <NLayout embedded class="layout">
+    <div v-if="isDraggingFiles" class="dropOverlay" aria-hidden="true">
+      <div class="dropOverlayInner">
+        <div class="dropOverlayTitle">松开即可上传</div>
+        <div class="dropOverlaySub">把文件拖到页面任意位置都可以</div>
+      </div>
+    </div>
+
     <NLayoutHeader bordered class="header">
       <NFlex justify="space-between" align="center" wrap>
         <div>
@@ -373,6 +511,8 @@ onBeforeUnmount(() => {
           <div class="subtitle">局域网内文件/文本互传（只需浏览器）</div>
           <div class="subtitle metaLine">
             实时更新：<span class="rt">{{ realtimeDetail }}</span>
+            <span v-if="isUploading" class="metaSep">·</span>
+            <span v-if="isUploading" class="rt">上传中…</span>
           </div>
         </div>
         <NFlex align="center" justify="end" wrap class="headerActions">
@@ -389,7 +529,7 @@ onBeforeUnmount(() => {
     </NLayoutHeader>
 
     <NLayoutContent class="content">
-      <NSpin :show="isBusy">
+      <NSpin :show="isBusy || isUploading">
         <NAlert v-if="errorMessage" type="error" title="出错了" style="margin-bottom: 12px">
           {{ errorMessage }}
         </NAlert>
@@ -405,6 +545,7 @@ onBeforeUnmount(() => {
               >
                 <NButton type="primary">选择文件并上传</NButton>
               </NUpload>
+              <div class="hintLine">也可以把文件拖拽到本页面任意位置，松开即可自动上传。</div>
 
               <NDivider />
 
@@ -532,6 +673,39 @@ onBeforeUnmount(() => {
 <style scoped>
 .layout {
   min-height: 100vh;
+}
+
+.dropOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.dropOverlayInner {
+  width: min(520px, calc(100vw - 28px));
+  border-radius: 16px;
+  border: 2px dashed rgba(255, 255, 255, 0.75);
+  background: rgba(17, 17, 17, 0.65);
+  padding: 22px 16px;
+  text-align: center;
+}
+
+.dropOverlayTitle {
+  font-size: 18px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.95);
+}
+
+.dropOverlaySub {
+  margin-top: 8px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.78);
 }
 
 .header {
