@@ -84,8 +84,3 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-startup-ta
 cd Server
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall-startup-task.ps1
 ```
-
-### 方式 2：系统启动即运行（无需登录）
-适用于：你希望机器开机后即使不登录也运行服务。
-
-实现方式通常是把 Node 进程注册为 Windows Service（例如使用 NSSM / WinSW）。这会涉及服务账户与 Node 路径（SYSTEM 环境变量）等配置；如果你需要这一种，我可以按你的机器环境给出一套可复制的命令与配置。
