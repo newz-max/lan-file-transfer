@@ -4,6 +4,7 @@ export type FileItem = {
   safeName: string
   mimeType?: string
   size: number
+  nickname?: string
   createdAt: string
 }
 

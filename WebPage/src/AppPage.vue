@@ -28,6 +28,13 @@ import type { FileItem, TextItem } from './models'
 
 type FilesResponse = { files: FileItem[] }
 type TextsResponse = { texts: TextItem[] }
+type ClearScope = 'files' | 'texts' | 'all'
+type ClearResponse = {
+  ok: true
+  cleared: { files: number; texts: number }
+  deletedUploads: number
+  failedDeletes: number
+}
 
 const message = useMessage()
 
@@ -46,6 +53,9 @@ const nicknameMax = 24
 const nickname = ref<string>('')
 const showNicknameModal = ref(false)
 const nicknameDraft = ref('')
+const showHelpModal = ref(false)
+const showClearModal = ref(false)
+const clearing = ref(false)
 
 const realtimeDetail = ref<string>('未连接')
 
@@ -257,6 +267,7 @@ function uploadRequest(options: UploadCustomRequestOptions): void {
 
   const form = new FormData()
   form.append('file', options.file.file as File)
+  form.append('nickname', nickname.value || '')
   xhr.send(form)
 }
 
@@ -280,6 +291,36 @@ async function publishText(): Promise<void> {
     message.error(msg)
   } finally {
     publishing.value = false
+  }
+}
+
+async function clearRecords(scope: ClearScope): Promise<void> {
+  if (clearing.value) return
+  errorMessage.value = null
+  clearing.value = true
+  try {
+    const res = await apiFetch<ClearResponse>('/api/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope }),
+    })
+
+    const clearedFiles = res.cleared?.files ?? 0
+    const clearedTexts = res.cleared?.texts ?? 0
+    const failedDeletes = res.failedDeletes ?? 0
+    const detail =
+      failedDeletes > 0
+        ? `（已清空：文件 ${clearedFiles}，文本 ${clearedTexts}；有 ${failedDeletes} 个文件删除失败）`
+        : `（已清空：文件 ${clearedFiles}，文本 ${clearedTexts}）`
+    message.success(`清空完成${detail}`)
+    showClearModal.value = false
+    await refreshAll()
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    errorMessage.value = msg
+    message.error(msg)
+  } finally {
+    clearing.value = false
   }
 }
 
@@ -326,19 +367,24 @@ onBeforeUnmount(() => {
 <template>
   <NLayout embedded class="layout">
     <NLayoutHeader bordered class="header">
-      <NFlex justify="space-between" align="center">
+      <NFlex justify="space-between" align="center" wrap>
         <div>
-          <NText strong style="font-size: 18px">wifi_file</NText>
+          <NText strong class="title">wifi_file</NText>
           <div class="subtitle">局域网内文件/文本互传（只需浏览器）</div>
-          <div class="subtitle">
+          <div class="subtitle metaLine">
             实时更新：<span class="rt">{{ realtimeDetail }}</span>
           </div>
-          <div class="subtitle">
-            昵称：<span class="rt">{{ nickname ? nickname : '匿名' }}</span>
-            <NButton text size="tiny" style="margin-left: 8px" @click="openNickname">设置</NButton>
-          </div>
         </div>
-        <NButton :loading="isBusy" @click="refreshAll">刷新</NButton>
+        <NFlex align="center" justify="end" wrap class="headerActions">
+          <NButton secondary size="small" @click="showHelpModal = true">问题提示</NButton>
+          <NButton secondary size="small" @click="openNickname">
+            昵称：{{ displayNickname(nickname) }}
+          </NButton>
+          <NButton secondary type="error" size="small" :disabled="clearing" @click="showClearModal = true">
+            清空记录
+          </NButton>
+          <NButton type="primary" size="small" :loading="isBusy" @click="refreshAll">刷新</NButton>
+        </NFlex>
       </NFlex>
     </NLayoutHeader>
 
@@ -377,6 +423,8 @@ onBeforeUnmount(() => {
                     </template>
                     <div class="itemTitle">{{ f.safeName }}</div>
                     <div class="itemMeta">
+                      <span class="metaNick">上传者：{{ displayNickname(f.nickname) }}</span>
+                      <span class="metaSep">·</span>
                       {{ formatBytes(f.size) }} · {{ formatTime(f.createdAt) }}
                       <span v-if="f.mimeType" class="metaSep">·</span>
                       <span v-if="f.mimeType" class="metaMime">{{ f.mimeType }}</span>
@@ -431,6 +479,37 @@ onBeforeUnmount(() => {
         </div>
       </NSpin>
 
+      <NModal v-model:show="showHelpModal" preset="card" title="常见问题 / 使用提示" style="width: min(560px, 92vw)">
+        <NFlex vertical size="small">
+          <NText depth="3">
+            其它设备在浏览器访问：<code>http://&lt;本机IP&gt;:3000/</code>（端口由服务端 <code>PORT</code> 决定）
+          </NText>
+          <ul class="helpList">
+            <li>打不开页面：确认两台设备在同一局域网/同网段，并放行服务端机器的防火墙端口。</li>
+            <li>实时更新显示“轮询”：说明 SSE 长连接被网络/代理限制，不影响使用（会自动定时刷新）。</li>
+            <li>文件列表的“上传者昵称”来自上传时携带的昵称；未设置则显示为匿名。</li>
+            <li>“清空记录”会清空服务端保存的列表，影响所有设备；清空文件记录会尽力删除已上传文件。</li>
+          </ul>
+          <NFlex justify="end">
+            <NButton type="primary" @click="showHelpModal = false">知道了</NButton>
+          </NFlex>
+        </NFlex>
+      </NModal>
+
+      <NModal v-model:show="showClearModal" preset="card" title="清空记录" style="width: min(520px, 92vw)">
+        <NFlex vertical>
+          <NAlert type="warning" title="确认清空？">
+            此操作会清空服务端保存的记录，影响所有已连接到该服务的设备；清空文件记录时，会尽力删除服务器磁盘上的上传文件。
+          </NAlert>
+          <NFlex justify="end" wrap style="margin-top: 12px" :size="8">
+            <NButton :disabled="clearing" @click="showClearModal = false">取消</NButton>
+            <NButton secondary type="error" :loading="clearing" @click="clearRecords('texts')">仅清空文本</NButton>
+            <NButton secondary type="error" :loading="clearing" @click="clearRecords('files')">仅清空文件</NButton>
+            <NButton type="error" :loading="clearing" @click="clearRecords('all')">全部清空</NButton>
+          </NFlex>
+        </NFlex>
+      </NModal>
+
       <NModal v-model:show="showNicknameModal" preset="card" title="设置昵称" style="width: min(420px, 92vw)">
         <NFlex vertical>
           <NText depth="3">昵称会保存在本地浏览器中，并随消息一起发送。</NText>
@@ -459,6 +538,10 @@ onBeforeUnmount(() => {
   padding: 12px 14px;
 }
 
+.title {
+  font-size: 18px;
+}
+
 .content {
   padding: 12px 14px 18px;
   max-width: 1100px;
@@ -469,6 +552,25 @@ onBeforeUnmount(() => {
   margin-top: 4px;
   font-size: 12px;
   opacity: 0.75;
+}
+
+.metaLine {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex-wrap: wrap;
+}
+
+.headerActions {
+  gap: 8px;
+}
+
+.helpList {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  opacity: 0.9;
+  line-height: 1.7;
 }
 
 .rt {
@@ -555,5 +657,9 @@ onBeforeUnmount(() => {
 
 .metaMime {
   opacity: 0.7;
+}
+
+.metaNick {
+  opacity: 0.9;
 }
 </style>

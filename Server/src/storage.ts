@@ -73,6 +73,12 @@ export class Storage {
     await this.save();
   }
 
+  async clearFiles(): Promise<void> {
+    if (!this.db) throw new Error('Storage not initialized');
+    this.db.files = [];
+    await this.save();
+  }
+
   findFile(id: string): FileItem | undefined {
     if (!this.db) throw new Error('Storage not initialized');
     return this.db.files.find((f) => f.id === id);
@@ -88,5 +94,10 @@ export class Storage {
     this.db.texts.push(item);
     await this.save();
   }
-}
 
+  async clearTexts(): Promise<void> {
+    if (!this.db) throw new Error('Storage not initialized');
+    this.db.texts = [];
+    await this.save();
+  }
+}

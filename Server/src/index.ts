@@ -96,6 +96,13 @@ app.post('/api/files', async (req, res, next) => {
     const file = (req as Request & { file?: Express.Multer.File }).file;
     if (!file) throw new ApiError('BAD_REQUEST', 400, '缺少上传文件字段：file');
 
+    const body = (req as Request & { body?: Record<string, unknown> }).body;
+    const nicknameRaw = typeof body?.nickname === 'string' ? body.nickname : '';
+    const nickname = nicknameRaw.trim();
+    if (nickname.length > config.maxNicknameChars) {
+      throw new ApiError('BAD_REQUEST', 400, `昵称过长（最大 ${config.maxNicknameChars} 字符）`);
+    }
+
     const safeName = sanitizeFileName(file.originalname);
     const item: FileItem = {
       id: path.basename(file.filename),
@@ -103,6 +110,7 @@ app.post('/api/files', async (req, res, next) => {
       safeName,
       mimeType: file.mimetype,
       size: file.size,
+      nickname: nickname ? nickname : undefined,
       createdAt: nowIso(),
     };
 
@@ -191,6 +199,60 @@ app.post('/api/texts', async (req, res, next) => {
     await storage.addText(item);
     realtime.broadcastChanged('texts');
     res.status(201).json({ text: item });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/clear', async (req, res, next) => {
+  try {
+    const body = req.body as { scope?: unknown } | undefined;
+    const scopeRaw = typeof body?.scope === 'string' ? body.scope : 'all';
+    const scope = scopeRaw.trim();
+    if (scope !== 'files' && scope !== 'texts' && scope !== 'all') {
+      throw new ApiError('BAD_REQUEST', 400, 'scope 只能是 files | texts | all');
+    }
+
+    const result: {
+      ok: true;
+      cleared: { files: number; texts: number };
+      deletedUploads: number;
+      failedDeletes: number;
+    } = {
+      ok: true,
+      cleared: { files: 0, texts: 0 },
+      deletedUploads: 0,
+      failedDeletes: 0,
+    };
+
+    if (scope === 'files' || scope === 'all') {
+      const files = storage.listFiles();
+      result.cleared.files = files.length;
+      await storage.clearFiles();
+
+      for (const f of files) {
+        const filePath = path.join(config.uploadDir, f.id);
+        try {
+          await fsp.unlink(filePath);
+          result.deletedUploads += 1;
+        } catch (error) {
+          const anyError = error as { code?: string };
+          if (anyError?.code === 'ENOENT') continue;
+          result.failedDeletes += 1;
+        }
+      }
+
+      realtime.broadcastChanged('files');
+    }
+
+    if (scope === 'texts' || scope === 'all') {
+      const texts = storage.listTexts();
+      result.cleared.texts = texts.length;
+      await storage.clearTexts();
+      realtime.broadcastChanged('texts');
+    }
+
+    res.json(result);
   } catch (error) {
     next(error);
   }
